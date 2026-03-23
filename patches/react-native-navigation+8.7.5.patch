@@ -1,0 +1,123 @@
+diff --git a/node_modules/react-native-navigation/ios/RCTHelpers.mm b/node_modules/react-native-navigation/ios/RCTHelpers.mm
+index 76ba1d9..3c60d78 100644
+--- a/node_modules/react-native-navigation/ios/RCTHelpers.mm
++++ b/node_modules/react-native-navigation/ios/RCTHelpers.mm
+@@ -201,7 +201,9 @@ + (BOOL)removeYellowBox:(RCTRootView *)reactRootView {
+                 UIView *yelloboxParentView = view;
+                 while (view.superview != nil) {
+                     yelloboxParentView = yelloboxParentView.superview;
+-                    if ([yelloboxParentView isKindOfClass:[RCTScrollView class]]) {
++                    Class rctScrollViewClass = NSClassFromString(@"RCTScrollView");
++                    if (rctScrollViewClass &&
++                        [yelloboxParentView isKindOfClass:rctScrollViewClass]) {
+                         yelloboxParentView = yelloboxParentView.superview;
+                         break;
+                     }
+diff --git a/node_modules/react-native-navigation/ios/RNNBridgeManager.mm b/node_modules/react-native-navigation/ios/RNNBridgeManager.mm
+index 33c55af..7f94da5 100644
+--- a/node_modules/react-native-navigation/ios/RNNBridgeManager.mm
++++ b/node_modules/react-native-navigation/ios/RNNBridgeManager.mm
+@@ -107,8 +107,10 @@ - (void)onJavaScriptWillLoad {
+ 
+ - (void)onJavaScriptLoaded {
+ 	[_commandsHandler setReadyToReceiveCommands:true];
++#if __has_include(<React/RCTModalHostViewManager.h>) && !defined(RCT_REMOVE_LEGACY_ARCH)
+ 	[_modalHostViewHandler
+ 		connectModalHostViewManager:[self.bridge moduleForClass:RCTModalHostViewManager.class]];
++#endif
+ 	[[_bridge moduleForClass:[RNNBridgeEventEmitter class]] sendOnAppLaunched];
+ }
+ 
+diff --git a/node_modules/react-native-navigation/ios/RNNModalHostViewManagerHandler.h b/node_modules/react-native-navigation/ios/RNNModalHostViewManagerHandler.h
+index d04266b..4d351f2 100644
+--- a/node_modules/react-native-navigation/ios/RNNModalHostViewManagerHandler.h
++++ b/node_modules/react-native-navigation/ios/RNNModalHostViewManagerHandler.h
+@@ -1,11 +1,13 @@
+ #import "RNNModalManager.h"
+ #import <Foundation/Foundation.h>
++#if __has_include(<React/RCTModalHostViewManager.h>)
+ #import <React/RCTModalHostViewManager.h>
++#endif
+ 
+ @interface RNNModalHostViewManagerHandler : NSObject
+ 
+ - (instancetype)initWithModalManager:(RNNModalManager *)modalManager;
+ 
+-- (void)connectModalHostViewManager:(RCTModalHostViewManager *)modalHostViewManager;
++- (void)connectModalHostViewManager:(id)modalHostViewManager;
+ 
+ @end
+diff --git a/node_modules/react-native-navigation/ios/RNNModalHostViewManagerHandler.mm b/node_modules/react-native-navigation/ios/RNNModalHostViewManagerHandler.mm
+index f9779ed..9d2851a 100644
+--- a/node_modules/react-native-navigation/ios/RNNModalHostViewManagerHandler.mm
++++ b/node_modules/react-native-navigation/ios/RNNModalHostViewManagerHandler.mm
+@@ -10,8 +10,16 @@ - (instancetype)initWithModalManager:(RNNModalManager *)modalManager {
+     return self;
+ }
+ 
+-- (void)connectModalHostViewManager:(RCTModalHostViewManager *)modalHostViewManager {
+-    modalHostViewManager.presentationBlock =
++- (void)connectModalHostViewManager:(id)modalHostViewManager {
++#if __has_include(<React/RCTModalHostViewManager.h>) && !defined(RCT_REMOVE_LEGACY_ARCH)
++    if (![modalHostViewManager isKindOfClass:[RCTModalHostViewManager class]]) {
++        return;
++    }
++
++    RCTModalHostViewManager *typedModalHostViewManager =
++        (RCTModalHostViewManager *)modalHostViewManager;
++
++    typedModalHostViewManager.presentationBlock =
+         ^(UIViewController *reactViewController, UIViewController *viewController, BOOL animated,
+           dispatch_block_t completionBlock) {
+           if (reactViewController.presentedViewController != viewController &&
+@@ -25,7 +33,7 @@ - (void)connectModalHostViewManager:(RCTModalHostViewManager *)modalHostViewMana
+           }
+         };
+ 
+-    modalHostViewManager.dismissalBlock =
++    typedModalHostViewManager.dismissalBlock =
+         ^(UIViewController *reactViewController, UIViewController *viewController, BOOL animated,
+           dispatch_block_t completionBlock) {
+           [self->_modalManager dismissModal:viewController
+@@ -35,6 +43,9 @@ - (void)connectModalHostViewManager:(RCTModalHostViewManager *)modalHostViewMana
+                                        completionBlock();
+                                  }];
+         };
++#else
++    (void)modalHostViewManager;
++#endif
+ }
+ 
+ @end
+diff --git a/node_modules/react-native-navigation/ios/RNNOverlayWindow.mm b/node_modules/react-native-navigation/ios/RNNOverlayWindow.mm
+index b44f24f..ef0baa9 100644
+--- a/node_modules/react-native-navigation/ios/RNNOverlayWindow.mm
++++ b/node_modules/react-native-navigation/ios/RNNOverlayWindow.mm
+@@ -1,15 +1,26 @@
+ #import "RNNOverlayWindow.h"
+ #import "RNNReactView.h"
++
++#if __has_include(<React/RCTModalHostView.h>)
+ #import <React/RCTModalHostView.h>
++#define RNN_HAS_RCT_MODAL_HOST_VIEW 1
++#else
++#define RNN_HAS_RCT_MODAL_HOST_VIEW 0
++#endif
+ 
+ @implementation RNNOverlayWindow
+ 
+ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+     UIView *hitTestResult = [super hitTest:point withEvent:event];
++    BOOL isModalHostView = NO;
++
++#if RNN_HAS_RCT_MODAL_HOST_VIEW && !defined(RCT_REMOVE_LEGACY_ARCH)
++    isModalHostView = [hitTestResult isKindOfClass:[RCTModalHostView class]];
++#endif
+ 
+     if ([hitTestResult isKindOfClass:[UIWindow class]] ||
+         [hitTestResult.subviews.firstObject isKindOfClass:RNNReactView.class] ||
+-        [hitTestResult isKindOfClass:[RCTModalHostView class]] ||
++        isModalHostView ||
+         [hitTestResult isKindOfClass:NSClassFromString(@"RCTRootComponentView")]) {
+         return nil;
+     }

@@ -1,0 +1,98 @@
+workflows:
+  ios-adhoc:
+    name: iOS App Store (React Native)
+    max_build_duration: 120
+    instance_type: mac_mini_m4
+
+    # Uses the App Store Connect API key configured in Codemagic Team integrations.
+    # Rename this if your integration key name is different.
+    integrations:
+      app_store_connect: codemagic
+
+    environment:
+      xcode: 16.4
+      node: 22.11.0
+      ruby: 3.3.6
+      cocoapods: default
+
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: io.codemagic.naviwix
+
+      vars:
+        XCODE_WORKSPACE: Naviwix.xcworkspace
+        XCODE_SCHEME: Naviwix
+        APP_ID: 6759624253
+
+    cache:
+      cache_paths:
+        - $HOME/.npm
+        - $CM_BUILD_DIR/node_modules
+        - $CM_BUILD_DIR/vendor/bundle
+        - $HOME/.cocoapods/repos
+        - $HOME/Library/Caches/CocoaPods
+        - $CM_BUILD_DIR/ios/Pods
+
+    scripts:
+      - name: Install JS dependencies
+        script: |
+          npm ci
+
+      - name: Install Ruby dependencies
+        script: |
+          ruby -v
+          gem install bundler -v 2.5.3 --no-document
+          gem install xcpretty -v 0.3.0 --no-document
+          rbenv rehash || true
+          which xcpretty
+          xcpretty --version
+          bundle config set path "$CM_BUILD_DIR/vendor/bundle"
+          bundle install --jobs=4 --retry=3
+
+      - name: Install CocoaPods dependencies
+        script: |
+          set -euo pipefail
+          export COCOAPODS_DISABLE_STATS=1
+          export RCT_USE_RN_DEP=0
+          export RCT_USE_PREBUILT_RNCORE=0
+          cd ios
+          for attempt in 1 2 3; do
+            bundle exec pod install --repo-update && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "pod install failed after ${attempt} attempts"
+              exit 1
+            fi
+            echo "pod install failed (attempt ${attempt}), retrying in 20s..."
+            sleep 20
+          done
+
+      - name: Apply provisioning profiles to Xcode project
+        script: |
+          gem install xcodeproj -v 1.25.1 --no-document
+          ruby -e "require 'xcodeproj'; puts \"xcodeproj #{Xcodeproj::VERSION}\""
+          xcode-project use-profiles
+
+      - name: Increment build number
+        script: |
+          cd $CM_BUILD_DIR/ios
+          LATEST_BUILD_NUMBER=$(app-store-connect get-latest-testflight-build-number "$APP_ID")
+          agvtool new-version -all $(($LATEST_BUILD_NUMBER + 1))
+
+      - name: Build signed IPA (Ad Hoc)
+        script: |
+          which xcpretty || (gem install xcpretty -v 0.3.0 --no-document && rbenv rehash)
+          which xcpretty
+          xcode-project build-ipa \
+            --workspace "$CM_BUILD_DIR/ios/$XCODE_WORKSPACE" \
+            --scheme "$XCODE_SCHEME" \
+            --archive-xcargs "-destination generic/platform=iOS" \
+
+
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+    publishing:
+      app_store_connect:
+        auth: integration
